@@ -18,7 +18,9 @@ class PublishBatchesTests(unittest.TestCase):
             attempted.add(("KDS123456", i))
             return BatchResult(4 - i, 1)
 
-        with TemporaryDirectory() as root, patch.dict(os.environ, {"KCSC_API_KEY": "test"}), patch(
+        with TemporaryDirectory() as root, patch.dict(os.environ, {
+            "KCSC_API_KEY": "test", "BAREUN_API_KEY": "test-bareun"
+        }), patch(
             "publish_batches.fetch", side_effect=capture
         ), patch("publish_batches.subprocess.run") as compiler, patch("publish_batches.publish") as publish:
             path = Path(root)
@@ -27,6 +29,8 @@ class PublishBatchesTests(unittest.TestCase):
             self.assertEqual(publish.call_count, 4)
             self.assertNotIn("KCSC_API_KEY", compiler.call_args.kwargs["env"])
             self.assertNotIn("KCSC_API_KEY", publish.call_args.args[1])
+            self.assertEqual(compiler.call_args.kwargs["env"]["BAREUN_API_KEY"], "test-bareun")
+            self.assertNotIn("BAREUN_API_KEY", publish.call_args.args[1])
             self.assertFalse(list((path / "work").iterdir()))
 
     def test_backpressure_keeps_the_checkpoint_and_stops(self):

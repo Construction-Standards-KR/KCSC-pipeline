@@ -15,7 +15,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from source_model import ORIGIN, Revision, parse_date, standard_code
+from source_model import KEYWORD_EXTRACTOR, ORIGIN, Revision, parse_date, standard_code
 
 
 HERE = Path(__file__).resolve().parent
@@ -122,15 +122,24 @@ def pick_revision(result, listing):
     return revision, [{"revision_date": day, "source_id": identity} for day, identity in history]
 
 
-def candidates(listing, archive, attempts, codes, retry_unavailable, *, attempted=()):
+def archived_revisions(archive, compact):
+    return read(archive / compact[:3] / compact / "index.json", {}).get("revisions", [])
+
+
+def candidates(listing, archive, attempts, codes, retry_unavailable, *, attempted=(), refresh_keywords=False):
     choices = []
     for compact, entry in listing.items():
         if codes and compact not in codes:
             continue
         if (compact, entry["source_id"]) in attempted:
             continue
-        archived = read(archive / compact[:3] / compact / "index.json", {}).get("revisions", [])
-        if any(row.get("source_id") == entry["source_id"] for row in archived):
+        archived = archived_revisions(archive, compact)
+        edition = next((row for row in archived if row.get("source_id") == entry["source_id"]), None)
+        if refresh_keywords:
+            if edition and edition.get("api_body_sha256") and edition.get("keywords_extractor") != KEYWORD_EXTRACTOR:
+                choices.append((0, False, entry))
+            continue
+        if edition:
             continue
         attempt = attempts.get(compact, {})
         if attempt.get("listing") == entry and attempt.get("status") in {"api_unavailable", "compiler_review"}:
@@ -141,7 +150,7 @@ def candidates(listing, archive, attempts, codes, retry_unavailable, *, attempte
     return [entry for _, _, entry in sorted(choices, key=lambda row: (row[0], row[1], row[2]["code"]))]
 
 
-def fetch(archive, spool, limit, selected, pause, retry_unavailable=False, *, attempted=None):
+def fetch(archive, spool, limit, selected, pause, retry_unavailable=False, *, attempted=None, refresh_keywords=False):
     key = key_from_environment()
     tracking = read(archive / "_inventory" / "api_tracking.json", {"schema": 1, "books": {}})
     attempts = tracking["books"]
@@ -153,7 +162,7 @@ def fetch(archive, spool, limit, selected, pause, retry_unavailable=False, *, at
         if selected - listing.keys():
             raise ValueError(f"Code not returned by CodeList: {sorted(selected - listing.keys())}")
         pending = candidates(listing, archive, attempts, selected, retry_unavailable,
-                             attempted=attempted if attempted is not None else ())
+                             attempted=attempted if attempted is not None else (), refresh_keywords=refresh_keywords)
         spool.mkdir(parents=True, exist_ok=True)
         if (spool / "batch.json").exists():
             raise ValueError("Use a new spool directory for each acquisition batch")
@@ -168,8 +177,12 @@ def fetch(archive, spool, limit, selected, pause, retry_unavailable=False, *, at
             if attempted is not None:
                 attempted.add((compact, entry["source_id"]))
             try:
-                history_data = get_json(session, REVISION_INFO, docCode=entry["code"])
-                revision, history = pick_revision(history_data, entry)
+                if refresh_keywords:
+                    edition = next(row for row in archived_revisions(archive, compact) if row["source_id"] == entry["source_id"])
+                    revision, history = Revision.from_metadata(edition), []
+                else:
+                    history_data = get_json(session, REVISION_INFO, docCode=entry["code"])
+                    revision, history = pick_revision(history_data, entry)
                 body = select_current(get_json(session, f"{CODEVIEWER}/{compact[:3]}/{compact[3:]}", key=key), entry)
                 filename = f"{compact}-{revision.key}.json"
                 write(spool / filename, {"schema": 1, "revision": revision.metadata(), "listing": entry,
@@ -190,7 +203,8 @@ def fetch(archive, spool, limit, selected, pause, retry_unavailable=False, *, at
                 print(f"{compact}: {status}", flush=True)
             finally:
                 time.sleep(pause)
-    write(spool / "batch.json", {"schema": 1, "snapshots": snapshots, "failures": failures})
+    write(spool / "batch.json", {"schema": 1, "snapshots": snapshots, "failures": failures,
+                                "refresh_keywords": refresh_keywords})
     print(json.dumps({"listed": dict(Counter(code[:3] for code in listing)),
                       "pending_before_batch": len(pending), "fetched": len(snapshots),
                       "api_failures": len(failures)}, ensure_ascii=False), flush=True)
@@ -205,13 +219,14 @@ def main():
     parser.add_argument("--pause", type=float, default=0.7)
     parser.add_argument("--code", action="append", default=[])
     parser.add_argument("--retry-unavailable", action="store_true")
+    parser.add_argument("--refresh-keywords", action="store_true")
     args = parser.parse_args()
     if args.limit < 0 or args.pause < 0.3:
         parser.error("Use a non-negative limit and a pause of at least 0.3 seconds")
     try:
         result = fetch(args.archive, args.spool, args.limit,
                        {standard_code(code).replace(" ", "") for code in args.code},
-                       args.pause, args.retry_unavailable)
+                       args.pause, args.retry_unavailable, refresh_keywords=args.refresh_keywords)
     except (OSError, ValueError) as exc:
         print(f"API acquisition stopped: {exc}", file=sys.stderr)
         return 1

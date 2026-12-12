@@ -31,20 +31,24 @@ def publish(archive, env):
     git(archive, env, "push", "origin", "HEAD:refs/heads/main")
 
 
-def run(archive, compiler, work, limit, *, full_catalog=False, retry_review=False):
+def run(archive, compiler, work, limit, *, full_catalog=False, retry_review=False, refresh_keywords=False):
     work.mkdir(parents=True, exist_ok=True)
     attempted = set()
-    env = {name: value for name, value in os.environ.items() if name.upper() != "KCSC_API_KEY"}
-    compiler_env = {name: value for name, value in env.items() if name != "GIT_SSH_COMMAND"}
+    env = {name: value for name, value in os.environ.items()
+           if name.upper() not in {"KCSC_API_KEY", "BAREUN_API_KEY"}}
+    compiler_env = {name: value for name, value in os.environ.items()
+                    if name.upper() not in {"KCSC_API_KEY", "GIT_SSH_COMMAND"}}
     data = archive / "data"
     for batch in range(1, (MAX_BATCHES if full_catalog else 1) + 1):
         print(f"Publication batch {batch}", flush=True)
         with TemporaryDirectory(prefix=f"batch-{batch:02d}-", dir=work) as folder:
             directory = Path(folder)
             spool = directory / "spool"
-            result = fetch(data, spool, limit, set(), 0.7, retry_review, attempted=attempted)
+            result = fetch(data, spool, limit, set(), 0.7, retry_review, attempted=attempted,
+                           refresh_keywords=refresh_keywords)
+            flags = ["--refresh-keywords"] if refresh_keywords else []
             subprocess.run([sys.executable, "-B", str(compiler), "--spool", str(spool),
-                            "--output", str(data), "--work", str(directory / "compiler")],
+                            "--output", str(data), "--work", str(directory / "compiler"), *flags],
                            env=compiler_env, check=True)
             publish(archive, env)
         if result.stopped:
@@ -63,9 +67,10 @@ def main():
     parser.add_argument("--limit", type=int, choices=range(1, 101), metavar="1-100", default=60)
     parser.add_argument("--full-catalog", action="store_true")
     parser.add_argument("--retry-review", action="store_true")
+    parser.add_argument("--refresh-keywords", action="store_true")
     args = parser.parse_args()
     run(args.archive.resolve(), args.compiler.resolve(), args.work.resolve(), args.limit,
-        full_catalog=args.full_catalog, retry_review=args.retry_review)
+        full_catalog=args.full_catalog, retry_review=args.retry_review, refresh_keywords=args.refresh_keywords)
 
 
 if __name__ == "__main__":

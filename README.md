@@ -8,6 +8,8 @@ GitHub Actions에서 **KCSC API archive**를 수동 실행해 수집량을 지�
 
 수집 인증은 Actions Secret `KCSC_API_KEY`에, 컴파일러 읽기와 자료 저장소 쓰기는 각각 별도 배포 키에 둡니다. API가 노출하지 않는 과거 본문은 수집할 수 없습니다.
 
+바른 키는 `BAREUN_API_KEY`에 저장하며, 수집 키를 컴파일러에 넘기지 않습니다. 수동 실행에서 `refresh_keywords`를 켜면 API가 원본을 계속 제공하는 현행 보관판의 색인어만 교체합니다. 기존 색인 전부 재검사에는 `full_catalog`를 함께 켭니다.
+
 ```sh
 python -m pip install -r requirements.txt
 python -m unittest discover -s tests -q

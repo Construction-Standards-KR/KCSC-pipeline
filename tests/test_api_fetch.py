@@ -7,6 +7,7 @@ from unittest.mock import Mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from api_fetch import ApiBackpressure, candidates, get_json, parse_listing, pick_revision, select_current, write
+from source_model import KEYWORD_EXTRACTOR
 
 
 class ApiFetchTests(unittest.TestCase):
@@ -49,3 +50,16 @@ class ApiFetchTests(unittest.TestCase):
         session.get.return_value.status_code = 429
         with self.assertRaisesRegex(ApiBackpressure, "^API HTTP 429$"):
             get_json(session, "https://example.org", key="test")
+
+    def test_refresh_selects_only_current_previously_archived_editions(self):
+        with TemporaryDirectory() as root:
+            archive = Path(root)
+            old = archive / "KDS" / "KDS143110" / "index.json"
+            current = archive / "KCS" / "KCS142001" / "index.json"
+            write(old, {"revisions": [{"source_id": 10, "api_body_sha256": "old"}]})
+            entry = {"source_id": 12, "api_body_sha256": "saved"}
+            write(current, {"revisions": [entry]})
+            ready = candidates(self.listing, archive, {}, set(), False, refresh_keywords=True)
+            self.assertEqual([row["source_id"] for row in ready], [12])
+            write(current, {"revisions": [entry | {"keywords_extractor": KEYWORD_EXTRACTOR}]})
+            self.assertEqual(candidates(self.listing, archive, {}, set(), False, refresh_keywords=True), [])

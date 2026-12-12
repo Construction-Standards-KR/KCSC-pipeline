@@ -17,12 +17,17 @@ on:
         description: Retry editions previously marked unavailable or held for review
         type: boolean
         default: false
+      refresh_keywords:
+        description: Reindex published current editions whose API bodies are unchanged
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
   group: kcsc-api-publication
+  queue: max
   cancel-in-progress: false
 
 jobs:
@@ -61,15 +66,19 @@ jobs:
       - name: Fetch, compile and publish verified batches
         env:
           KCSC_API_KEY: ${{ secrets.KCSC_API_KEY }}
+          BAREUN_API_KEY: ${{ secrets.BAREUN_API_KEY }}
           REQUESTED_BATCH: ${{ inputs.batch_size || 60 }}
           FULL_CATALOG: ${{ inputs.full_catalog }}
           RETRY_REVIEW: ${{ inputs.retry_review }}
+          REFRESH_KEYWORDS: ${{ inputs.refresh_keywords }}
         run: |
           test -n "$KCSC_API_KEY"
+          test -n "$BAREUN_API_KEY"
           [[ "$REQUESTED_BATCH" =~ ^[1-9][0-9]{0,2}$ && "$REQUESTED_BATCH" -le 100 ]]
           extra=()
           if [[ "$FULL_CATALOG" == "true" ]]; then extra+=(--full-catalog); fi
           if [[ "$RETRY_REVIEW" == "true" ]]; then extra+=(--retry-review); fi
+          if [[ "$REFRESH_KEYWORDS" == "true" ]]; then extra+=(--refresh-keywords); fi
           dir="$RUNNER_TEMP/kcsc-ssh"
           export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$dir/known_hosts -i $dir/data"
           python -B publish_batches.py --archive "$RUNNER_TEMP/archive" --compiler "$RUNNER_TEMP/compiler/compile_api.py" --work "$RUNNER_TEMP/kcsc-work" --limit "$REQUESTED_BATCH" "${extra[@]}"
