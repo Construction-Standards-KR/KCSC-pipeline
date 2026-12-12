@@ -1,0 +1,193 @@
+"""KCSC API-only acquisition. Writes a private batch of JSON; never renders a viewer."""
+
+import argparse
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+
+from dotenv import dotenv_values
+import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+
+from source_model import ORIGIN, Revision, parse_date, standard_code
+
+
+HERE = Path(__file__).resolve().parent
+CODELIST = "https://kcsc.re.kr/OpenApi/CodeList"
+CODEVIEWER = "https://kcsc.re.kr/OpenApi/CodeViewer"
+REVISION_INFO = ORIGIN + "/api/standardCode/code-info"
+
+
+def read(path, default):
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else default
+
+
+def write(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+                    encoding="utf-8", newline="\n")
+
+
+def key_from_environment():
+    key = os.environ.get("KCSC_API_KEY")
+    for directory in (HERE, HERE.parent):
+        if key:
+            break
+        config = dotenv_values(directory / ".env", interpolate=False)
+        key = config.get("kcsc_api_key") or config.get("KCSC_API_KEY")
+    if not key:
+        raise ValueError("KCSC_API_KEY is missing")
+    return key
+
+
+def get_json(session, url, **params):
+    try:
+        response = session.get(url, params=params, timeout=(8, 50), allow_redirects=False)
+        if response.status_code != 200:
+            raise ValueError(f"API HTTP {response.status_code}")
+        return response.json()
+    except requests.RequestException as exc:
+        # Avoid printing a full URL: the official API accepts its key in the query.
+        raise ValueError(f"API request failed: {type(exc).__name__}") from None
+
+
+def parse_listing(items):
+    if not isinstance(items, list):
+        raise ValueError("CodeList did not return a list")
+    entries = {}
+    for row in items:
+        if not isinstance(row, dict):
+            raise ValueError("Invalid CodeList record")
+        kind, number = row.get("codeType"), str(row.get("code", ""))
+        if kind not in {"KDS", "KCS"}:
+            continue
+        if not re.fullmatch(r"\d{6}", number, re.ASCII):
+            raise ValueError("Invalid KDS/KCS identifier")
+        code = kind + number
+        if code in entries or int(row["no"]) <= 0:
+            raise ValueError(f"Repeated or invalid CodeList identity: {code}")
+        entries[code] = {
+            "code": standard_code(code), "source_id": int(row["no"]), "name": str(row.get("name") or code),
+            "api_version": row.get("version"), "api_updated_at": row.get("updateDate"),
+        }
+    if {code[:3] for code in entries} != {"KDS", "KCS"}:
+        raise ValueError("KDS or KCS listing missing")
+    return dict(sorted(entries.items()))
+
+
+def select_current(items, listing):
+    if not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict):
+        raise ValueError("CodeViewer has no uniquely addressable current body")
+    row = items[0]
+    if (f"{row.get('codeType')}{row.get('code')}" != listing["code"].replace(" ", "")
+            or row.get("no") != listing["source_id"]):
+        raise ValueError("CodeViewer returned a different edition than CodeList")
+    if not isinstance(row.get("list"), list) or not row["list"]:
+        raise ValueError("CodeViewer does not provide body blocks")
+    return row
+
+
+def pick_revision(result, listing):
+    rows = result["result"]["docInfo"]
+    hits = [row for row in rows if int(row["doc_info_seq"]) == listing["source_id"]]
+    if len(hits) != 1 or standard_code(hits[0]["kcsc_cd"]) != listing["code"]:
+        raise ValueError("The API revision index cannot verify this edition")
+    hit = hits[0]
+    applied = hit.get("aplcn_bgng_ymd")
+    revision = Revision(listing["code"], listing["source_id"], parse_date(hit["rvsn_ymd"]),
+                        hit.get("doc_nm") or listing["name"], parse_date(applied) if applied else None)
+    history = sorted(
+        {(parse_date(row["rvsn_ymd"]).isoformat(), int(row["doc_info_seq"])) for row in rows},
+        reverse=True,
+    )
+    return revision, [{"revision_date": day, "source_id": identity} for day, identity in history]
+
+
+def candidates(listing, archive, attempts, codes, retry_unavailable):
+    choices = []
+    for compact, entry in listing.items():
+        if codes and compact not in codes:
+            continue
+        archived = read(archive / compact[:3] / compact / "index.json", {}).get("revisions", [])
+        if any(row.get("source_id") == entry["source_id"] for row in archived):
+            continue
+        attempt = attempts.get(compact, {})
+        if attempt.get("listing") == entry and attempt.get("status") in {"api_unavailable", "compiler_review"}:
+            if not retry_unavailable:
+                continue
+        count = attempt.get("attempts", 0) if attempt.get("listing") == entry else 0
+        choices.append((count, not bool(archived), entry))
+    return [entry for _, _, entry in sorted(choices, key=lambda row: (row[0], row[1], row[2]["code"]))]
+
+
+def fetch(archive, spool, limit, selected, pause, retry_unavailable=False):
+    key = key_from_environment()
+    tracking = read(archive / "_inventory" / "api_tracking.json", {"schema": 1, "books": {}})
+    attempts = tracking["books"]
+    with requests.Session() as session:
+        retry = Retry(total=2, backoff_factor=1, status_forcelist=(429, 500, 502, 503, 504))
+        session.mount("https://", HTTPAdapter(max_retries=retry))
+        listing = parse_listing(get_json(session, CODELIST, key=key))
+        if selected - listing.keys():
+            raise ValueError(f"Code not returned by CodeList: {sorted(selected - listing.keys())}")
+        pending = candidates(listing, archive, attempts, selected, retry_unavailable)
+        spool.mkdir(parents=True, exist_ok=True)
+        if (spool / "batch.json").exists():
+            raise ValueError("Use a new spool directory for each acquisition batch")
+        write(spool / "books.json", {"schema": 1, "source": "KCSC OpenAPI CodeList", "books": list(listing.values())})
+        snapshots, failures = [], {}
+        for entry in pending[:limit]:
+            compact = entry["code"].replace(" ", "")
+            prior = attempts.get(compact, {})
+            attempt_count = prior.get("attempts", 0) + 1 if prior.get("listing") == entry else 1
+            try:
+                history_data = get_json(session, REVISION_INFO, docCode=entry["code"])
+                revision, history = pick_revision(history_data, entry)
+                body = select_current(get_json(session, f"{CODEVIEWER}/{compact[:3]}/{compact[3:]}", key=key), entry)
+                filename = f"{compact}-{revision.key}.json"
+                write(spool / filename, {"schema": 1, "revision": revision.metadata(), "listing": entry,
+                                         "history": history, "api": body})
+                snapshots.append(filename)
+                print(f"Fetched {compact} {revision.key}", flush=True)
+            except (ValueError, TypeError, KeyError) as exc:
+                reason = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+                status = ("api_unavailable" if reason in {"CodeViewer has no uniquely addressable current body",
+                                                         "CodeViewer does not provide body blocks"} else "retry")
+                failures[compact] = {"listing": entry, "attempts": attempt_count,
+                                     "status": status, "reason": reason}
+                print(f"{compact}: {status}", flush=True)
+            finally:
+                time.sleep(pause)
+    write(spool / "batch.json", {"schema": 1, "snapshots": snapshots, "failures": failures})
+    print(json.dumps({"listed": dict(Counter(code[:3] for code in listing)),
+                      "pending_before_batch": len(pending), "fetched": len(snapshots),
+                      "api_failures": len(failures)}, ensure_ascii=False))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--archive", type=Path, required=True, help="Read-only current published data directory")
+    parser.add_argument("--spool", type=Path, required=True, help="Private fresh output directory")
+    parser.add_argument("--limit", type=int, default=30)
+    parser.add_argument("--pause", type=float, default=0.7)
+    parser.add_argument("--code", action="append", default=[])
+    parser.add_argument("--retry-unavailable", action="store_true")
+    args = parser.parse_args()
+    if args.limit < 0 or args.pause < 0.3:
+        parser.error("Use a non-negative limit and a pause of at least 0.3 seconds")
+    try:
+        fetch(args.archive, args.spool, args.limit, {standard_code(code).replace(" ", "") for code in args.code},
+              args.pause, args.retry_unavailable)
+    except (OSError, ValueError) as exc:
+        print(f"API acquisition stopped: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

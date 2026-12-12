@@ -1,0 +1,84 @@
+name: KCSC API archive
+
+on:
+  schedule:
+    - cron: "23 7,19 * * *" # 04:23 and 16:23 KST
+  workflow_dispatch:
+    inputs:
+      batch_size:
+        description: Maximum current editions to fetch (1–100)
+        type: number
+        default: 60
+      retry_review:
+        description: Retry editions previously marked unavailable or held for review
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kcsc-api-publication
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+      - name: Checkout compiler and data with repository-scoped credentials
+        env:
+          COMPILER_READ_KEY: ${{ secrets.KCSC_COMPILER_READ_KEY }}
+          DATA_DEPLOY_KEY: ${{ secrets.KCSC_DATA_DEPLOY_KEY }}
+        run: |
+          test -n "$COMPILER_READ_KEY"
+          test -n "$DATA_DEPLOY_KEY"
+          umask 077
+          dir="$RUNNER_TEMP/kcsc-ssh"
+          mkdir -p "$dir"
+          printf '%s\n' "$COMPILER_READ_KEY" > "$dir/compiler"
+          printf '%s\n' "$DATA_DEPLOY_KEY" > "$dir/data"
+          printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$dir/known_hosts"
+          common="ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$dir/known_hosts"
+          GIT_SSH_COMMAND="$common -i $dir/compiler" git clone --depth 1 --branch main git@github.com:Hajiie/KCSC-compiler.git "$RUNNER_TEMP/compiler"
+          GIT_SSH_COMMAND="$common -i $dir/data" git clone --depth 1 --branch main git@github.com:Hajiie/KCSC.git "$RUNNER_TEMP/archive"
+      - name: Install and test
+        run: |
+          python -m pip install -r requirements.txt -r "$RUNNER_TEMP/compiler/requirements.txt"
+          python -B -m unittest discover -s tests -q
+          (cd "$RUNNER_TEMP/compiler" && python -B -m unittest discover -s tests -q)
+      - name: Fetch API snapshots
+        env:
+          KCSC_API_KEY: ${{ secrets.KCSC_API_KEY }}
+          REQUESTED_BATCH: ${{ inputs.batch_size || 60 }}
+          RETRY_REVIEW: ${{ inputs.retry_review }}
+        run: |
+          test -n "$KCSC_API_KEY"
+          [[ "$REQUESTED_BATCH" =~ ^[1-9][0-9]{0,2}$ && "$REQUESTED_BATCH" -le 100 ]]
+          extra=()
+          if [[ "$RETRY_REVIEW" == "true" ]]; then extra+=(--retry-unavailable); fi
+          python -B api_fetch.py --archive "$RUNNER_TEMP/archive/data" --spool "$RUNNER_TEMP/spool" --limit "$REQUESTED_BATCH" "${extra[@]}"
+      - name: Compile offline
+        run: |
+          python -B "$RUNNER_TEMP/compiler/compile_api.py" --spool "$RUNNER_TEMP/spool" --output "$RUNNER_TEMP/archive/data" --work "$RUNNER_TEMP/compiler-work"
+      - name: Publish data only
+        run: |
+          cd "$RUNNER_TEMP/archive"
+          git add -- data/
+          if git diff --cached --quiet; then
+            echo "No changes to the KCSC archive"
+            exit 0
+          fi
+          git diff --cached --check
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Archive KCSC API editions"
+          dir="$RUNNER_TEMP/kcsc-ssh"
+          GIT_SSH_COMMAND="ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$dir/known_hosts -i $dir/data" git push origin HEAD:refs/heads/main
