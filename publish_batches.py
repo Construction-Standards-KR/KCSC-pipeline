@@ -1,0 +1,72 @@
+"""Run and commit bounded KCSC API batches on the publication runner."""
+
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+from api_fetch import fetch
+
+
+MAX_BATCHES = 50
+
+
+def git(archive, env, *args, check=True):
+    return subprocess.run(["git", *args], cwd=archive, env=env, check=check)
+
+
+def publish(archive, env):
+    git(archive, env, "add", "--", "data/")
+    diff = git(archive, env, "diff", "--cached", "--quiet", check=False)
+    if diff.returncode == 0:
+        return
+    if diff.returncode != 1:
+        raise subprocess.CalledProcessError(diff.returncode, diff.args)
+    git(archive, env, "diff", "--cached", "--check")
+    git(archive, env, "-c", "user.name=github-actions[bot]", "-c",
+        "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+        "commit", "--quiet", "-m", "Archive KCSC API editions")
+    git(archive, env, "push", "origin", "HEAD:refs/heads/main")
+
+
+def run(archive, compiler, work, limit, *, full_catalog=False, retry_review=False):
+    work.mkdir(parents=True, exist_ok=True)
+    attempted = set()
+    env = {name: value for name, value in os.environ.items() if name.upper() != "KCSC_API_KEY"}
+    compiler_env = {name: value for name, value in env.items() if name != "GIT_SSH_COMMAND"}
+    data = archive / "data"
+    for batch in range(1, (MAX_BATCHES if full_catalog else 1) + 1):
+        print(f"Publication batch {batch}", flush=True)
+        with TemporaryDirectory(prefix=f"batch-{batch:02d}-", dir=work) as folder:
+            directory = Path(folder)
+            spool = directory / "spool"
+            result = fetch(data, spool, limit, set(), 0.7, retry_review, attempted=attempted)
+            subprocess.run([sys.executable, "-B", str(compiler), "--spool", str(spool),
+                            "--output", str(data), "--work", str(directory / "compiler")],
+                           env=compiler_env, check=True)
+            publish(archive, env)
+        if result.stopped:
+            raise SystemExit("API refused further requests. Earlier publications are retained.")
+        if not full_catalog or result.pending <= result.attempted:
+            print(f"Collection pass ended after {len(attempted)} edition attempts", flush=True)
+            return
+    raise SystemExit("Batch limit reached. Resume with another full catalog run.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--archive", type=Path, required=True)
+    parser.add_argument("--compiler", type=Path, required=True)
+    parser.add_argument("--work", type=Path, required=True)
+    parser.add_argument("--limit", type=int, choices=range(1, 101), metavar="1-100", default=60)
+    parser.add_argument("--full-catalog", action="store_true")
+    parser.add_argument("--retry-review", action="store_true")
+    args = parser.parse_args()
+    run(args.archive.resolve(), args.compiler.resolve(), args.work.resolve(), args.limit,
+        full_catalog=args.full_catalog, retry_review=args.retry_review)
+
+
+if __name__ == "__main__":
+    main()

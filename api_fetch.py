@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,17 @@ HERE = Path(__file__).resolve().parent
 CODELIST = "https://kcsc.re.kr/OpenApi/CodeList"
 CODEVIEWER = "https://kcsc.re.kr/OpenApi/CodeViewer"
 REVISION_INFO = ORIGIN + "/api/standardCode/code-info"
+
+
+class ApiBackpressure(ValueError):
+    """Stop the current run rather than repeating a rejected API request."""
+
+
+@dataclass(frozen=True)
+class BatchResult:
+    pending: int
+    attempted: int
+    stopped: bool = False
 
 
 def read(path, default):
@@ -48,6 +60,8 @@ def key_from_environment():
 def get_json(session, url, **params):
     try:
         response = session.get(url, params=params, timeout=(8, 50), allow_redirects=False)
+        if response.status_code in (401, 403, 429):
+            raise ApiBackpressure(f"API HTTP {response.status_code}")
         if response.status_code != 200:
             raise ValueError(f"API HTTP {response.status_code}")
         return response.json()
@@ -108,10 +122,12 @@ def pick_revision(result, listing):
     return revision, [{"revision_date": day, "source_id": identity} for day, identity in history]
 
 
-def candidates(listing, archive, attempts, codes, retry_unavailable):
+def candidates(listing, archive, attempts, codes, retry_unavailable, *, attempted=()):
     choices = []
     for compact, entry in listing.items():
         if codes and compact not in codes:
+            continue
+        if (compact, entry["source_id"]) in attempted:
             continue
         archived = read(archive / compact[:3] / compact / "index.json", {}).get("revisions", [])
         if any(row.get("source_id") == entry["source_id"] for row in archived):
@@ -125,26 +141,32 @@ def candidates(listing, archive, attempts, codes, retry_unavailable):
     return [entry for _, _, entry in sorted(choices, key=lambda row: (row[0], row[1], row[2]["code"]))]
 
 
-def fetch(archive, spool, limit, selected, pause, retry_unavailable=False):
+def fetch(archive, spool, limit, selected, pause, retry_unavailable=False, *, attempted=None):
     key = key_from_environment()
     tracking = read(archive / "_inventory" / "api_tracking.json", {"schema": 1, "books": {}})
     attempts = tracking["books"]
     with requests.Session() as session:
-        retry = Retry(total=2, backoff_factor=1, status_forcelist=(429, 500, 502, 503, 504))
+        retry = Retry(total=2, backoff_factor=1, status_forcelist=(500, 502, 503, 504),
+                      respect_retry_after_header=False)
         session.mount("https://", HTTPAdapter(max_retries=retry))
         listing = parse_listing(get_json(session, CODELIST, key=key))
         if selected - listing.keys():
             raise ValueError(f"Code not returned by CodeList: {sorted(selected - listing.keys())}")
-        pending = candidates(listing, archive, attempts, selected, retry_unavailable)
+        pending = candidates(listing, archive, attempts, selected, retry_unavailable,
+                             attempted=attempted if attempted is not None else ())
         spool.mkdir(parents=True, exist_ok=True)
         if (spool / "batch.json").exists():
             raise ValueError("Use a new spool directory for each acquisition batch")
         write(spool / "books.json", {"schema": 1, "source": "KCSC OpenAPI CodeList", "books": list(listing.values())})
         snapshots, failures = [], {}
+        stopped, processed = False, 0
         for entry in pending[:limit]:
             compact = entry["code"].replace(" ", "")
             prior = attempts.get(compact, {})
             attempt_count = prior.get("attempts", 0) + 1 if prior.get("listing") == entry else 1
+            processed += 1
+            if attempted is not None:
+                attempted.add((compact, entry["source_id"]))
             try:
                 history_data = get_json(session, REVISION_INFO, docCode=entry["code"])
                 revision, history = pick_revision(history_data, entry)
@@ -154,6 +176,11 @@ def fetch(archive, spool, limit, selected, pause, retry_unavailable=False):
                                          "history": history, "api": body})
                 snapshots.append(filename)
                 print(f"Fetched {compact} {revision.key}", flush=True)
+            except ApiBackpressure as exc:
+                failures[compact] = {"listing": entry, "attempts": attempt_count, "status": "retry", "reason": str(exc)}
+                stopped = True
+                print(f"{compact}: stopping batch ({exc})", flush=True)
+                break
             except (ValueError, TypeError, KeyError) as exc:
                 reason = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
                 status = ("api_unavailable" if reason in {"CodeViewer has no uniquely addressable current body",
@@ -166,7 +193,8 @@ def fetch(archive, spool, limit, selected, pause, retry_unavailable=False):
     write(spool / "batch.json", {"schema": 1, "snapshots": snapshots, "failures": failures})
     print(json.dumps({"listed": dict(Counter(code[:3] for code in listing)),
                       "pending_before_batch": len(pending), "fetched": len(snapshots),
-                      "api_failures": len(failures)}, ensure_ascii=False))
+                      "api_failures": len(failures)}, ensure_ascii=False), flush=True)
+    return BatchResult(len(pending), processed, stopped)
 
 
 def main():
@@ -181,12 +209,13 @@ def main():
     if args.limit < 0 or args.pause < 0.3:
         parser.error("Use a non-negative limit and a pause of at least 0.3 seconds")
     try:
-        fetch(args.archive, args.spool, args.limit, {standard_code(code).replace(" ", "") for code in args.code},
-              args.pause, args.retry_unavailable)
+        result = fetch(args.archive, args.spool, args.limit,
+                       {standard_code(code).replace(" ", "") for code in args.code},
+                       args.pause, args.retry_unavailable)
     except (OSError, ValueError) as exc:
         print(f"API acquisition stopped: {exc}", file=sys.stderr)
         return 1
-    return 0
+    return int(result.stopped)
 
 
 if __name__ == "__main__":

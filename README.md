@@ -4,6 +4,8 @@ API에서 KDS·KCS 현행 본문을 받은 뒤 [KCSC-compiler](https://github.co
 
 GitHub Actions에서 **KCSC API archive**를 수동 실행해 수집량을 지정할 수 있습니다. 정기 실행은 매일 04:23, 16:23 KST이며, 기본 배치는 60개입니다. 같은 원천 ID로 이미 보관한 판본은 건너뜁니다. 현행판을 제공하지 않는 항목과 변환 검토가 필요한 항목은 공개 저장소의 `data/_inventory/api_tracking.json`에 기록합니다.
 
+초기 수집은 수동 실행에서 `full_catalog`를 켭니다. 배치별로 검증된 결과를 먼저 발행합니다. 중단 뒤 다시 시작하면 이미 발행한 판본은 건너뜁니다. API가 접근을 거부하거나 요청 제한을 반환하면 추가 호출 없이 종료합니다. 기존 보류 항목도 재검사하려면 `retry_review`를 함께 켭니다.
+
 수집 인증은 Actions Secret `KCSC_API_KEY`에, 컴파일러 읽기와 자료 저장소 쓰기는 각각 별도 배포 키에 둡니다. API가 노출하지 않는 과거 본문은 수집할 수 없습니다.
 
 ```sh

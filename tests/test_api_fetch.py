@@ -2,10 +2,11 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from api_fetch import candidates, parse_listing, pick_revision, select_current, write
+from api_fetch import ApiBackpressure, candidates, get_json, parse_listing, pick_revision, select_current, write
 
 
 class ApiFetchTests(unittest.TestCase):
@@ -37,3 +38,14 @@ class ApiFetchTests(unittest.TestCase):
         revision, history = pick_revision({"result": {"docInfo": rows}}, self.listing["KDS143110"])
         self.assertEqual(revision.key, "2025-01-01-11")
         self.assertEqual([row["source_id"] for row in history], [11, 10])
+
+    def test_full_run_excludes_only_the_editions_already_attempted(self):
+        with TemporaryDirectory() as root:
+            results = candidates(self.listing, Path(root), {}, set(), False, attempted={("KDS143110", 11)})
+            self.assertEqual([entry["source_id"] for entry in results], [12])
+
+    def test_rate_limit_is_a_stop_signal_without_a_request_url(self):
+        session = Mock()
+        session.get.return_value.status_code = 429
+        with self.assertRaisesRegex(ApiBackpressure, "^API HTTP 429$"):
+            get_json(session, "https://example.org", key="test")
