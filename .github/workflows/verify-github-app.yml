@@ -1,0 +1,31 @@
+name: Verify KCSC GitHub App
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      KCSC_GITHUB_OWNER: ${{ github.repository_owner }}
+      KCSC_GITHUB_APP_CLIENT_ID: ${{ vars.KCSC_GITHUB_APP_CLIENT_ID }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+      - name: Install pipeline dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Checkout and verify App publication credentials without writing
+        env:
+          KCSC_GITHUB_APP_PRIVATE_KEY: ${{ secrets.KCSC_GITHUB_APP_PRIVATE_KEY }}
+        run: |
+          python -B github_app.py checkout --compiler "$RUNNER_TEMP/compiler" --archive "$RUNNER_TEMP/archive"
+          python -B github_app.py verify --archive "$RUNNER_TEMP/archive"
