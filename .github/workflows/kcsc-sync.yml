@@ -25,6 +25,10 @@ on:
         description: Retry only the current editions held for compiler review
         type: boolean
         default: false
+      verify_only:
+        description: Test repository checkout and publication credentials without writing
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -39,6 +43,9 @@ jobs:
     if: github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.full_catalog && 150 || 35 }}
+    env:
+      KCSC_GITHUB_OWNER: ${{ github.repository_owner }}
+      KCSC_GITHUB_APP_CLIENT_ID: ${{ vars.KCSC_GITHUB_APP_CLIENT_ID }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -46,31 +53,31 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.11"
-      - name: Checkout compiler and data with repository-scoped credentials
+      - name: Install pipeline dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Checkout compiler and data
         env:
-          COMPILER_READ_KEY: ${{ secrets.KCSC_COMPILER_READ_KEY }}
-          DATA_DEPLOY_KEY: ${{ secrets.KCSC_DATA_DEPLOY_KEY }}
+          KCSC_GITHUB_APP_PRIVATE_KEY: ${{ secrets.KCSC_GITHUB_APP_PRIVATE_KEY }}
         run: |
-          test -n "$COMPILER_READ_KEY"
-          test -n "$DATA_DEPLOY_KEY"
-          umask 077
-          dir="$RUNNER_TEMP/kcsc-ssh"
-          mkdir -p "$dir"
-          printf '%s\n' "$COMPILER_READ_KEY" > "$dir/compiler"
-          printf '%s\n' "$DATA_DEPLOY_KEY" > "$dir/data"
-          printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$dir/known_hosts"
-          common="ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$dir/known_hosts"
-          GIT_SSH_COMMAND="$common -i $dir/compiler" git clone --depth 1 --branch main git@github.com:Hajiie/KCSC-compiler.git "$RUNNER_TEMP/compiler"
-          GIT_SSH_COMMAND="$common -i $dir/data" git clone --depth 1 --branch main git@github.com:Hajiie/KCSC.git "$RUNNER_TEMP/archive"
+          python -B github_app.py checkout --compiler "$RUNNER_TEMP/compiler" --archive "$RUNNER_TEMP/archive"
+      - name: Verify publication credentials without writing
+        if: inputs.verify_only
+        env:
+          KCSC_GITHUB_APP_PRIVATE_KEY: ${{ secrets.KCSC_GITHUB_APP_PRIVATE_KEY }}
+        run: |
+          python -B github_app.py verify --archive "$RUNNER_TEMP/archive"
       - name: Install and test
+        if: ${{ !inputs.verify_only }}
         run: |
-          python -m pip install -r requirements.txt -r "$RUNNER_TEMP/compiler/requirements.txt"
+          python -m pip install -r "$RUNNER_TEMP/compiler/requirements.txt"
           python -B -m unittest discover -s tests -q
           (cd "$RUNNER_TEMP/compiler" && python -B -m unittest discover -s tests -q)
       - name: Fetch, compile and publish verified batches
+        if: ${{ !inputs.verify_only }}
         env:
           KCSC_API_KEY: ${{ secrets.KCSC_API_KEY }}
           BAREUN_API_KEY: ${{ secrets.BAREUN_API_KEY }}
+          KCSC_GITHUB_APP_PRIVATE_KEY: ${{ secrets.KCSC_GITHUB_APP_PRIVATE_KEY }}
           REQUESTED_BATCH: ${{ inputs.batch_size || 60 }}
           FULL_CATALOG: ${{ inputs.full_catalog }}
           RETRY_REVIEW: ${{ inputs.retry_review }}
@@ -85,6 +92,4 @@ jobs:
           if [[ "$RETRY_REVIEW" == "true" ]]; then extra+=(--retry-review); fi
           if [[ "$REFRESH_KEYWORDS" == "true" ]]; then extra+=(--refresh-keywords); fi
           if [[ "$REVIEW_ONLY" == "true" ]]; then extra+=(--review-only); fi
-          dir="$RUNNER_TEMP/kcsc-ssh"
-          export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$dir/known_hosts -i $dir/data"
-          python -B publish_batches.py --archive "$RUNNER_TEMP/archive" --compiler "$RUNNER_TEMP/compiler/compile_api.py" --work "$RUNNER_TEMP/kcsc-work" --limit "$REQUESTED_BATCH" "${extra[@]}"
+          python -B publish_batches.py --github-app --archive "$RUNNER_TEMP/archive" --compiler "$RUNNER_TEMP/compiler/compile_api.py" --work "$RUNNER_TEMP/kcsc-work" --limit "$REQUESTED_BATCH" "${extra[@]}"
