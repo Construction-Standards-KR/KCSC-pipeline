@@ -31,7 +31,8 @@ def publish(archive, env):
     git(archive, env, "push", "origin", "HEAD:refs/heads/main")
 
 
-def run(archive, compiler, work, limit, *, full_catalog=False, retry_review=False, refresh_keywords=False):
+def run(archive, compiler, work, limit, *,
+        full_catalog=False, retry_review=False, refresh_keywords=False, review_only=False):
     work.mkdir(parents=True, exist_ok=True)
     attempted = set()
     env = {name: value for name, value in os.environ.items()
@@ -45,7 +46,7 @@ def run(archive, compiler, work, limit, *, full_catalog=False, retry_review=Fals
             directory = Path(folder)
             spool = directory / "spool"
             result = fetch(data, spool, limit, set(), 0.7, retry_review, attempted=attempted,
-                           refresh_keywords=refresh_keywords)
+                           refresh_keywords=refresh_keywords, review_only=review_only)
             flags = ["--refresh-keywords"] if refresh_keywords else []
             subprocess.run([sys.executable, "-B", str(compiler), "--spool", str(spool),
                             "--output", str(data), "--work", str(directory / "compiler"), *flags],
@@ -67,10 +68,13 @@ def main():
     parser.add_argument("--limit", type=int, choices=range(1, 101), metavar="1-100", default=60)
     parser.add_argument("--full-catalog", action="store_true")
     parser.add_argument("--retry-review", action="store_true")
-    parser.add_argument("--refresh-keywords", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--refresh-keywords", action="store_true")
+    mode.add_argument("--review-only", action="store_true")
     args = parser.parse_args()
     run(args.archive.resolve(), args.compiler.resolve(), args.work.resolve(), args.limit,
-        full_catalog=args.full_catalog, retry_review=args.retry_review, refresh_keywords=args.refresh_keywords)
+        full_catalog=args.full_catalog, retry_review=args.retry_review,
+        refresh_keywords=args.refresh_keywords, review_only=args.review_only)
 
 
 if __name__ == "__main__":

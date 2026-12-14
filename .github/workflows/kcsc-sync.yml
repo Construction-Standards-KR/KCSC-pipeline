@@ -21,6 +21,10 @@ on:
         description: Reindex published current editions whose API bodies are unchanged
         type: boolean
         default: false
+      review_only:
+        description: Retry only the current editions held for compiler review
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -71,6 +75,7 @@ jobs:
           FULL_CATALOG: ${{ inputs.full_catalog }}
           RETRY_REVIEW: ${{ inputs.retry_review }}
           REFRESH_KEYWORDS: ${{ inputs.refresh_keywords }}
+          REVIEW_ONLY: ${{ inputs.review_only }}
         run: |
           test -n "$KCSC_API_KEY"
           test -n "$BAREUN_API_KEY"
@@ -79,6 +84,7 @@ jobs:
           if [[ "$FULL_CATALOG" == "true" ]]; then extra+=(--full-catalog); fi
           if [[ "$RETRY_REVIEW" == "true" ]]; then extra+=(--retry-review); fi
           if [[ "$REFRESH_KEYWORDS" == "true" ]]; then extra+=(--refresh-keywords); fi
+          if [[ "$REVIEW_ONLY" == "true" ]]; then extra+=(--review-only); fi
           dir="$RUNNER_TEMP/kcsc-ssh"
           export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$dir/known_hosts -i $dir/data"
           python -B publish_batches.py --archive "$RUNNER_TEMP/archive" --compiler "$RUNNER_TEMP/compiler/compile_api.py" --work "$RUNNER_TEMP/kcsc-work" --limit "$REQUESTED_BATCH" "${extra[@]}"

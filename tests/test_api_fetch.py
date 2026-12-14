@@ -63,3 +63,14 @@ class ApiFetchTests(unittest.TestCase):
             self.assertEqual([row["source_id"] for row in ready], [12])
             write(current, {"revisions": [entry | {"keywords_extractor": KEYWORD_EXTRACTOR}]})
             self.assertEqual(candidates(self.listing, archive, {}, set(), False, refresh_keywords=True), [])
+
+    def test_review_only_skips_unavailable_and_superseded_editions(self):
+        attempts = {
+            "KDS143110": {"status": "compiler_review", "listing": self.listing["KDS143110"]},
+            "KCS142001": {"status": "api_unavailable", "listing": self.listing["KCS142001"]},
+        }
+        with TemporaryDirectory() as root:
+            picked = candidates(self.listing, Path(root), attempts, set(), False, review_only=True)
+            self.assertEqual([entry["source_id"] for entry in picked], [11])
+            attempts["KDS143110"]["listing"] = {"source_id": 10}
+            self.assertEqual(candidates(self.listing, Path(root), attempts, set(), False, review_only=True), [])

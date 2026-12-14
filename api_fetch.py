@@ -126,12 +126,17 @@ def archived_revisions(archive, compact):
     return read(archive / compact[:3] / compact / "index.json", {}).get("revisions", [])
 
 
-def candidates(listing, archive, attempts, codes, retry_unavailable, *, attempted=(), refresh_keywords=False):
+def candidates(listing, archive, attempts, codes, retry_unavailable, *,
+               attempted=(), refresh_keywords=False, review_only=False):
     choices = []
     for compact, entry in listing.items():
         if codes and compact not in codes:
             continue
         if (compact, entry["source_id"]) in attempted:
+            continue
+        attempt = attempts.get(compact, {})
+        if review_only and (attempt.get("status") != "compiler_review"
+                            or attempt.get("listing", {}).get("source_id") != entry["source_id"]):
             continue
         archived = archived_revisions(archive, compact)
         edition = next((row for row in archived if row.get("source_id") == entry["source_id"]), None)
@@ -141,16 +146,18 @@ def candidates(listing, archive, attempts, codes, retry_unavailable, *, attempte
             continue
         if edition:
             continue
-        attempt = attempts.get(compact, {})
         if attempt.get("listing") == entry and attempt.get("status") in {"api_unavailable", "compiler_review"}:
-            if not retry_unavailable:
+            if not (retry_unavailable or review_only):
                 continue
         count = attempt.get("attempts", 0) if attempt.get("listing") == entry else 0
         choices.append((count, not bool(archived), entry))
     return [entry for _, _, entry in sorted(choices, key=lambda row: (row[0], row[1], row[2]["code"]))]
 
 
-def fetch(archive, spool, limit, selected, pause, retry_unavailable=False, *, attempted=None, refresh_keywords=False):
+def fetch(archive, spool, limit, selected, pause, retry_unavailable=False, *,
+          attempted=None, refresh_keywords=False, review_only=False):
+    if refresh_keywords and review_only:
+        raise ValueError("Keyword refresh and conversion-review retries are separate modes")
     key = key_from_environment()
     tracking = read(archive / "_inventory" / "api_tracking.json", {"schema": 1, "books": {}})
     attempts = tracking["books"]
@@ -162,7 +169,8 @@ def fetch(archive, spool, limit, selected, pause, retry_unavailable=False, *, at
         if selected - listing.keys():
             raise ValueError(f"Code not returned by CodeList: {sorted(selected - listing.keys())}")
         pending = candidates(listing, archive, attempts, selected, retry_unavailable,
-                             attempted=attempted if attempted is not None else (), refresh_keywords=refresh_keywords)
+                             attempted=attempted if attempted is not None else (),
+                             refresh_keywords=refresh_keywords, review_only=review_only)
         spool.mkdir(parents=True, exist_ok=True)
         if (spool / "batch.json").exists():
             raise ValueError("Use a new spool directory for each acquisition batch")
@@ -219,14 +227,17 @@ def main():
     parser.add_argument("--pause", type=float, default=0.7)
     parser.add_argument("--code", action="append", default=[])
     parser.add_argument("--retry-unavailable", action="store_true")
-    parser.add_argument("--refresh-keywords", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--refresh-keywords", action="store_true")
+    mode.add_argument("--review-only", action="store_true")
     args = parser.parse_args()
     if args.limit < 0 or args.pause < 0.3:
         parser.error("Use a non-negative limit and a pause of at least 0.3 seconds")
     try:
         result = fetch(args.archive, args.spool, args.limit,
                        {standard_code(code).replace(" ", "") for code in args.code},
-                       args.pause, args.retry_unavailable, refresh_keywords=args.refresh_keywords)
+                       args.pause, args.retry_unavailable,
+                       refresh_keywords=args.refresh_keywords, review_only=args.review_only)
     except (OSError, ValueError) as exc:
         print(f"API acquisition stopped: {exc}", file=sys.stderr)
         return 1
