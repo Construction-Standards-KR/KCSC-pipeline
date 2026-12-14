@@ -1,5 +1,6 @@
 .env
 .env.*
+*.private-key.pem
 __pycache__/
 work/
 .work/
