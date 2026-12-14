@@ -40,7 +40,7 @@ concurrency:
 
 jobs:
   publish:
-    if: github.ref_name == github.event.repository.default_branch
+    if: github.ref_name == github.event.repository.default_branch && (inputs.verify_only || vars.KCSC_PUBLICATION_ENABLED == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.full_catalog && 150 || 35 }}
     env:
