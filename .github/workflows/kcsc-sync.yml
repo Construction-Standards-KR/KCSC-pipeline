@@ -25,6 +25,14 @@ on:
         description: Retry only the current editions held for compiler review
         type: boolean
         default: false
+      formulas_only:
+        description: Transcribe images from archived editions without fetching KCSC
+        type: boolean
+        default: false
+      formula_limit:
+        description: Maximum uncached formula images sent to Gemini (0 disables OCR)
+        type: number
+        default: 120
       verify_only:
         description: Test repository checkout and publication credentials without writing
         type: boolean
@@ -77,19 +85,27 @@ jobs:
         env:
           KCSC_API_KEY: ${{ secrets.KCSC_API_KEY }}
           BAREUN_API_KEY: ${{ secrets.BAREUN_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           KCSC_GITHUB_APP_PRIVATE_KEY: ${{ secrets.KCSC_GITHUB_APP_PRIVATE_KEY }}
           REQUESTED_BATCH: ${{ inputs.batch_size || 60 }}
           FULL_CATALOG: ${{ inputs.full_catalog }}
           RETRY_REVIEW: ${{ inputs.retry_review }}
           REFRESH_KEYWORDS: ${{ inputs.refresh_keywords }}
           REVIEW_ONLY: ${{ inputs.review_only }}
+          FORMULAS_ONLY: ${{ inputs.formulas_only }}
+          FORMULA_LIMIT: ${{ github.event_name == 'schedule' && '120' || format('{0}', inputs.formula_limit) }}
         run: |
-          test -n "$KCSC_API_KEY"
-          test -n "$BAREUN_API_KEY"
+          if [[ "$FORMULAS_ONLY" != "true" ]]; then
+            test -n "$KCSC_API_KEY"
+            test -n "$BAREUN_API_KEY"
+          fi
+          [[ "$FORMULA_LIMIT" =~ ^[0-9]+$ ]]
           [[ "$REQUESTED_BATCH" =~ ^[1-9][0-9]{0,2}$ && "$REQUESTED_BATCH" -le 100 ]]
           extra=()
           if [[ "$FULL_CATALOG" == "true" ]]; then extra+=(--full-catalog); fi
           if [[ "$RETRY_REVIEW" == "true" ]]; then extra+=(--retry-review); fi
           if [[ "$REFRESH_KEYWORDS" == "true" ]]; then extra+=(--refresh-keywords); fi
           if [[ "$REVIEW_ONLY" == "true" ]]; then extra+=(--review-only); fi
+          if [[ "$FORMULAS_ONLY" == "true" ]]; then extra+=(--formulas-only); fi
+          extra+=(--formula-limit "$FORMULA_LIMIT")
           python -B publish_batches.py --github-app --archive "$RUNNER_TEMP/archive" --compiler "$RUNNER_TEMP/compiler/compile_api.py" --work "$RUNNER_TEMP/kcsc-work" --limit "$REQUESTED_BATCH" "${extra[@]}"
