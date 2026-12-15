@@ -26,11 +26,11 @@ on:
         type: boolean
         default: false
       formulas_only:
-        description: Transcribe images from archived editions without fetching KCSC
+        description: Update formula Markdown from archived editions without fetching KCSC
         type: boolean
         default: false
       formula_limit:
-        description: Maximum uncached formula images sent to Gemini (0 disables OCR)
+        description: Maximum uncached formula images sent to Gemini (0 uses saved LaTeX only)
         type: number
         default: 120
       verify_only:

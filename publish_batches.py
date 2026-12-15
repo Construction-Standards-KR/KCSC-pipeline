@@ -68,20 +68,26 @@ def run(archive, compiler, work, limit, *,
 
 def run_formula_ocr(archive, compiler, limit, *, app=None):
     key = os.getenv(OCR_KEY)
-    if not key:
-        print("Formula OCR skipped because GEMINI_API_KEY is not configured", flush=True)
-        return
     env = {name: value for name, value in os.environ.items() if name.upper() not in WORKFLOW_SECRETS}
     command = [sys.executable, "-B", str(compiler.with_name("formula_ocr.py")),
                "--archive", str(archive / "data")]
+    if not key or not limit:
+        subprocess.run([*command, "--render-only"], env=env, check=True)
+        publish(archive, env, app=app, message="Render archived KCSC formulas in Markdown")
+        return
     for offset in range(0, limit, OCR_CHECKPOINT_SIZE):
         chunk = min(OCR_CHECKPOINT_SIZE, limit - offset)
         result = subprocess.run([*command, "--limit", str(chunk)], env=env | {OCR_KEY: key},
                                 stdout=subprocess.PIPE, text=True, check=False)
         print(result.stdout, end="", flush=True)
+        try:
+            report = json.loads(result.stdout)
+        except json.JSONDecodeError:
+            result.check_returncode()
+            raise
         publish(archive, env, app=app, message="Archive KCSC formula transcriptions")
         result.check_returncode()
-        if json.loads(result.stdout)["submitted"] < chunk:
+        if report["submitted"] < chunk:
             break
 
 
@@ -99,11 +105,11 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--refresh-keywords", action="store_true")
     mode.add_argument("--review-only", action="store_true")
-    mode.add_argument("--formulas-only", action="store_true", help="Transcribe images from archived editions")
+    mode.add_argument("--formulas-only", action="store_true", help="Render formulas from archived editions")
     args = parser.parse_args()
-    if args.formula_limit < 0 or (args.formulas_only and not args.formula_limit):
-        parser.error("formula-limit must be positive for formulas-only and nonnegative otherwise")
-    if args.formulas_only and not os.getenv(OCR_KEY):
+    if args.formula_limit < 0:
+        parser.error("formula-limit must be nonnegative")
+    if args.formulas_only and args.formula_limit and not os.getenv(OCR_KEY):
         parser.error("GEMINI_API_KEY is required for formulas-only")
     app = GitHubApp.from_environment() if args.github_app else None
     if app is not None:
@@ -113,7 +119,7 @@ def main():
         run(archive, compiler, args.work.resolve(), args.limit,
             full_catalog=args.full_catalog, retry_review=args.retry_review,
             refresh_keywords=args.refresh_keywords, review_only=args.review_only, app=app)
-    if args.formula_limit and not args.refresh_keywords and not args.review_only:
+    if not args.refresh_keywords and not args.review_only:
         run_formula_ocr(archive, compiler, args.formula_limit, app=app)
 
 

@@ -41,7 +41,7 @@ class PublishBatchesTests(unittest.TestCase):
 
     def test_ocr_failure_still_publishes_completed_results_and_isolates_keys(self):
         with patch.dict(os.environ, {"GEMINI_API_KEY": "gemini", "KCSC_API_KEY": "kcsc", "BAREUN_API_KEY": "bareun"}), \
-                patch("publish_batches.subprocess.run", return_value=CompletedProcess(["ocr"], 1, stdout="")) as ocr, \
+                patch("publish_batches.subprocess.run", return_value=CompletedProcess(["ocr"], 1, stdout='{"submitted": 12, "error": "OCR failed"}')) as ocr, \
                 patch("publish_batches.publish") as publish:
             with self.assertRaises(CalledProcessError):
                 run_formula_ocr(Path("archive"), Path("compiler") / "compile_api.py", 12)
@@ -50,6 +50,15 @@ class PublishBatchesTests(unittest.TestCase):
             self.assertNotIn("BAREUN_API_KEY", ocr.call_args.kwargs["env"])
             self.assertNotIn("GEMINI_API_KEY", publish.call_args.args[1])
             publish.assert_called_once()
+
+    def test_ocr_does_not_publish_when_markdown_rendering_fails(self):
+        failure = CompletedProcess(["ocr"], 1, stdout="")
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "gemini"}), \
+                patch("publish_batches.subprocess.run", return_value=failure), \
+                patch("publish_batches.publish") as publish:
+            with self.assertRaises(CalledProcessError):
+                run_formula_ocr(Path("archive"), Path("compiler") / "compile_api.py", 12)
+            publish.assert_not_called()
 
     def test_ocr_checkpoints_and_stops_when_the_archive_is_exhausted(self):
         first = CompletedProcess(["ocr"], 0, stdout='{"submitted": 36}')
@@ -61,6 +70,14 @@ class PublishBatchesTests(unittest.TestCase):
             self.assertEqual([call.args[0][-2:] for call in ocr.call_args_list],
                              [["--limit", "36"], ["--limit", "36"]])
             self.assertEqual(publish.call_count, 2)
+
+    def test_cached_latex_renders_without_a_gemini_key(self):
+        with patch.dict(os.environ, {}, clear=True), patch("publish_batches.subprocess.run") as render, \
+                patch("publish_batches.publish") as publish:
+            run_formula_ocr(Path("archive"), Path("compiler") / "compile_api.py", 0)
+            self.assertEqual(render.call_args.args[0][-1], "--render-only")
+            self.assertNotIn("GEMINI_API_KEY", render.call_args.kwargs["env"])
+            publish.assert_called_once()
 
     def test_backpressure_keeps_the_checkpoint_and_stops(self):
         with TemporaryDirectory() as root, patch(
