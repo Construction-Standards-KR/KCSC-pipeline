@@ -14,7 +14,7 @@
 | `review_only` | 변환 검토(`compiler_review`) 상태인 같은 현행판만 다시 시도 |
 | `refresh_keywords` | 원보관판과 같은 API 본문을 확인할 수 있는 자료의 색인어만 갱신 |
 | `formulas_only` | KCSC API를 호출하지 않고 보관 판본의 수식 Markdown만 갱신 |
-| `formula_limit` | Gemini로 보낼 새 수식 이미지 수의 상한. 기본 120개, 0이면 저장된 LaTeX만 본문에 반영 |
+| `formula_limit` | Gemini로 보낼 새 수식 이미지 수의 상한. 기본 120개, 0이면 저장된 변환 결과만 본문에 반영 |
 | `verify_only` | API 호출이나 발행 없이 GitHub App의 체크아웃·푸시 권한 검증 |
 
 API가 접근을 거부하거나 요청 제한을 반환하면 추가 호출을 멈춥니다. 이미 발행한 배치는 유지됩니다. 미보관 사유는 [공개 수집 상태](https://github.com/Construction-Standards-KR/KCSC/blob/main/data/_inventory/api_tracking.json)에 기록합니다.
@@ -22,7 +22,7 @@ API가 접근을 거부하거나 요청 제한을 반환하면 추가 호출을 
 ## 인증과 운영
 
 - 수집에는 Actions Secret `KCSC_API_KEY`, 컴파일러의 바른 색인어 분석에는 `BAREUN_API_KEY`를 사용합니다. KCSC 수집 키는 컴파일러에 넘기지 않습니다.
-- 수식 OCR은 Actions Secret `GEMINI_API_KEY`가 있을 때 실행합니다. 이미지 해시별 결과를 자료 저장소 `data/formulas/`에 발행하고 이후 실행에서 재사용합니다. LaTeX가 준비된 자리는 Markdown 수식으로 발행하고, 나머지는 이미지를 사용합니다. 새 이미지 최대 36개마다 경과를 발행합니다. 오류가 발생하면 완료한 결과를 먼저 발행합니다.
+- 수식 OCR은 Actions Secret `GEMINI_API_KEY`가 있을 때 실행합니다. 이미지 해시별 결과를 자료 저장소 `data/formulas/`에 발행하고 이후 실행에서 재사용합니다. 번호가 붙은 수식과 용어·기호 정의 및 표의 이미지에서 LaTeX 또는 일반 텍스트를 얻으면 본문에 발행합니다. 그림 및 판독이 불확실한 결과는 원본 이미지로 표시합니다. 새 이미지 최대 36개마다 경과를 발행합니다. 오류가 발생하면 완료한 결과를 먼저 발행합니다.
 - GitHub App은 읽기 토큰으로 컴파일러를 가져오고, 별도의 쓰기 토큰으로 자료 저장소에 발행합니다. [GitHub App 설정](GITHUB_APP_SETUP.md)에 필요한 Secret과 변수를 정리했습니다.
 - `KCSC_PUBLICATION_ENABLED=true`일 때만 수집·발행합니다. 인증 변경 후에는 [검증 전용 워크플로](https://github.com/Construction-Standards-KR/KCSC-pipeline/actions/workflows/verify-github-app.yml)로 먼저 확인하세요. 비밀 값과 원본 API 응답은 공개 저장소에 커밋하지 않습니다.
 
