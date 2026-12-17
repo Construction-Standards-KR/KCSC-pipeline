@@ -22,7 +22,7 @@ API가 접근을 거부하거나 요청 제한을 반환하면 추가 호출을 
 ## 인증과 운영
 
 - 수집에는 Actions Secret `KCSC_API_KEY`, 컴파일러의 바른 색인어 분석에는 `BAREUN_API_KEY`를 사용합니다. KCSC 수집 키는 컴파일러에 넘기지 않습니다.
-- 수식 OCR은 Actions Secret `GEMINI_API_KEY`가 있을 때 실행합니다. 이미지 해시별 결과를 자료 저장소 `data/formulas/`에 발행하고 이후 실행에서 재사용합니다. 번호가 붙은 수식과 용어·기호 정의 및 표의 이미지에서 LaTeX 또는 일반 텍스트를 얻으면 본문에 발행합니다. 그림 및 판독이 불확실한 결과는 원본 이미지로 표시합니다. 새 이미지 최대 36개마다 경과를 발행합니다. 오류가 발생하면 완료한 결과를 먼저 발행합니다.
+- 수식 OCR은 Actions Secret `GEMINI_API_KEY`가 있을 때 실행합니다. 이미지 해시별 결과를 자료 저장소 `data/formulas/`에 발행하고 이후 실행에서 재사용합니다. 본문 문장, 표, 용어·기호 정의와 그림 캡션의 기호, 번호 없는 독립 수식에서 LaTeX나 일반 텍스트를 얻으면 본문에 발행합니다. 그림 및 판독이 불확실한 결과는 원본 이미지로 표시합니다. 새 이미지 최대 36개마다 경과를 발행합니다. 오류가 발생하면 완료한 결과를 먼저 발행합니다.
 - GitHub App은 읽기 토큰으로 컴파일러를 가져오고, 별도의 쓰기 토큰으로 자료 저장소에 발행합니다. [GitHub App 설정](GITHUB_APP_SETUP.md)에 필요한 Secret과 변수를 정리했습니다.
 - `KCSC_PUBLICATION_ENABLED=true`일 때만 수집·발행합니다. 인증 변경 후에는 [검증 전용 워크플로](https://github.com/Construction-Standards-KR/KCSC-pipeline/actions/workflows/verify-github-app.yml)로 먼저 확인하세요. 비밀 값과 원본 API 응답은 공개 저장소에 커밋하지 않습니다.
 
