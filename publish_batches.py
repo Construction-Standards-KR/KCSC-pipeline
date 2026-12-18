@@ -91,6 +91,15 @@ def run_formula_ocr(archive, compiler, limit, *, app=None):
             break
 
 
+def run_formula_review(archive, compiler, *, app=None):
+    data = archive / "data"
+    env = {name: value for name, value in os.environ.items() if name.upper() not in WORKFLOW_SECRETS}
+    subprocess.run([sys.executable, "-B", str(compiler.with_name("formula_review.py")),
+                    "--archive", str(data), "--output", str(data / "_inventory" / "formula_review.json")],
+                   env=env, check=True)
+    publish(archive, env, app=app, message="Update archived KCSC formula review")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, required=True)
@@ -121,6 +130,7 @@ def main():
             refresh_keywords=args.refresh_keywords, review_only=args.review_only, app=app)
     if not args.refresh_keywords and not args.review_only:
         run_formula_ocr(archive, compiler, args.formula_limit, app=app)
+        run_formula_review(archive, compiler, app=app)
 
 
 if __name__ == "__main__":

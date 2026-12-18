@@ -9,7 +9,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from api_fetch import BatchResult
-from publish_batches import run, run_formula_ocr
+from publish_batches import run, run_formula_ocr, run_formula_review
 
 
 class PublishBatchesTests(unittest.TestCase):
@@ -77,6 +77,18 @@ class PublishBatchesTests(unittest.TestCase):
             run_formula_ocr(Path("archive"), Path("compiler") / "compile_api.py", 0)
             self.assertEqual(render.call_args.args[0][-1], "--render-only")
             self.assertNotIn("GEMINI_API_KEY", render.call_args.kwargs["env"])
+            publish.assert_called_once()
+
+    def test_formula_review_publishes_a_report_without_api_keys(self):
+        with patch.dict(os.environ, {"KCSC_API_KEY": "test", "GEMINI_API_KEY": "test"}), \
+                patch("publish_batches.subprocess.run") as audit, patch("publish_batches.publish") as publish:
+            run_formula_review(Path("archive"), Path("compiler") / "compile_api.py")
+            self.assertEqual(audit.call_args.args[0][-4:], [
+                "--archive", "archive/data", "--output", "archive/data/_inventory/formula_review.json",
+            ])
+            self.assertNotIn("KCSC_API_KEY", audit.call_args.kwargs["env"])
+            self.assertNotIn("GEMINI_API_KEY", audit.call_args.kwargs["env"])
+            self.assertTrue(audit.call_args.kwargs["check"])
             publish.assert_called_once()
 
     def test_backpressure_keeps_the_checkpoint_and_stops(self):
