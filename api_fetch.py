@@ -3,16 +3,21 @@
 import argparse
 from collections import Counter
 from dataclasses import dataclass
+import errno
 import json
 import os
 from pathlib import Path
 import re
+import socket
+import ssl
 import sys
 import time
 
 from dotenv import dotenv_values
 import requests
 from requests.adapters import HTTPAdapter
+from requests import exceptions as request_errors
+from urllib3 import exceptions as http_errors
 from urllib3.util.retry import Retry
 
 from source_model import KEYWORD_EXTRACTOR, ORIGIN, Revision, parse_date, standard_code
@@ -22,10 +27,30 @@ HERE = Path(__file__).resolve().parent
 CODELIST = "https://kcsc.re.kr/OpenApi/CodeList"
 CODEVIEWER = "https://kcsc.re.kr/OpenApi/CodeViewer"
 REVISION_INFO = ORIGIN + "/api/standardCode/code-info"
+REQUEST_FAILURE_TYPES = (
+    ("dns", (socket.gaierror,)),
+    ("dns", (getattr(http_errors, "NameResolutionError", socket.gaierror),)),
+    ("tls_certificate", (ssl.SSLCertVerificationError,)),
+    ("tls", (ssl.SSLError, request_errors.SSLError, http_errors.SSLError)),
+    ("proxy", (request_errors.ProxyError, http_errors.ProxyError)),
+    ("read_timeout", (request_errors.ReadTimeout, http_errors.ReadTimeoutError)),
+    ("connect_timeout", (request_errors.ConnectTimeout,)),
+    ("connection", (ConnectionError,)),
+    ("connection", (http_errors.NewConnectionError,)),
+    ("connect_timeout", (http_errors.ConnectTimeoutError,)),
+    ("timeout", (TimeoutError, request_errors.Timeout)),
+    ("http_retries", (request_errors.RetryError, http_errors.ResponseError)),
+    ("invalid_json", (request_errors.JSONDecodeError,)),
+    ("connection", (request_errors.ConnectionError,)),
+)
 
 
 class ApiBackpressure(ValueError):
     """Stop the current run rather than repeating a rejected API request."""
+
+
+class ApiRequestError(ValueError):
+    """Request failure with diagnostics that can be copied to public logs."""
 
 
 @dataclass(frozen=True)
@@ -57,6 +82,48 @@ def key_from_environment():
     return key
 
 
+def request_failure(url, error):
+    if url.startswith(CODEVIEWER + "/"):
+        endpoint = "CodeViewer"
+    else:
+        endpoint = {CODELIST: "CodeList", REVISION_INFO: "code-info"}.get(url, "unknown")
+
+    errors, pending, seen = [], [error], set()
+    while pending:
+        current = pending.pop()
+        if not isinstance(current, BaseException) or id(current) in seen:
+            continue
+        seen.add(id(current))
+        errors.append(current)
+        context = current.__context__ if not current.__suppress_context__ else None
+        pending.extend((current.__cause__ or context, *current.args))
+        if isinstance(current, http_errors.MaxRetryError):
+            pending.append(current.reason)
+        if isinstance(current, http_errors.ProxyError):
+            pending.append(current.original_error)
+
+    stage, cause = next(((stage, inner) for stage, types in REQUEST_FAILURE_TYPES for inner in errors
+                         if isinstance(inner, types)), ("request", error))
+    fields = [f"endpoint={endpoint}", f"stage={stage}", f"error={type(error).__name__}",
+              f"cause={type(cause).__name__}"]
+    os_errno = next((inner.errno for inner in (cause, *errors) if isinstance(inner, OSError)
+                     and not isinstance(inner, ssl.SSLError) and type(inner.errno) is int), None)
+    if os_errno is not None:
+        fields.append(f"errno={os_errno}")
+        name = errno.errorcode.get(os_errno) if stage != "dns" else next(
+            (name for name in ("EAI_AGAIN", "EAI_NONAME", "EAI_FAIL") if getattr(socket, name, None) == os_errno),
+            None,
+        )
+        if name:
+            fields.append(f"errno_name={name}")
+    if isinstance(cause, ssl.SSLCertVerificationError) and type(getattr(cause, "verify_code", None)) is int:
+        fields.append(f"verify_code={cause.verify_code}")
+    if any(isinstance(inner, http_errors.MaxRetryError) for inner in errors):
+        fields.append("retries=exhausted")
+    # Never format an exception itself, a request URL, or response content. The key is in the query.
+    return "API request failed: " + " ".join(fields)
+
+
 def get_json(session, url, **params):
     try:
         response = session.get(url, params=params, timeout=(8, 50), allow_redirects=False)
@@ -66,8 +133,7 @@ def get_json(session, url, **params):
             raise ValueError(f"API HTTP {response.status_code}")
         return response.json()
     except requests.RequestException as exc:
-        # Avoid printing a full URL: the official API accepts its key in the query.
-        raise ValueError(f"API request failed: {type(exc).__name__}") from None
+        raise ApiRequestError(request_failure(url, exc)) from None
 
 
 def parse_listing(items):
@@ -208,7 +274,8 @@ def fetch(archive, spool, limit, selected, pause, retry_unavailable=False, *,
                                                          "CodeViewer does not provide body blocks"} else "retry")
                 failures[compact] = {"listing": entry, "attempts": attempt_count,
                                      "status": status, "reason": reason}
-                print(f"{compact}: {status}", flush=True)
+                detail = f" ({reason})" if isinstance(exc, ApiRequestError) else ""
+                print(f"{compact}: {status}{detail}", flush=True)
             finally:
                 time.sleep(pause)
     write(spool / "batch.json", {"schema": 1, "snapshots": snapshots, "failures": failures,
